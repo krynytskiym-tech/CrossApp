@@ -12,3 +12,8 @@ trim_output.log
 *.tmp
 secrets.json
 TestResults/
+
+# SQLite (лаба 11): БД відтворюється міграціями, у Git лише Migrations/
+*.db
+*.db-shm
+*.db-wal

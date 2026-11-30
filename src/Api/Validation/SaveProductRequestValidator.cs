@@ -9,7 +9,9 @@ public sealed class SaveProductRequestValidator : AbstractValidator<SaveProductR
     public SaveProductRequestValidator()
     {
         RuleFor(x => x.Sku)
-            .NotEmpty().WithMessage("Артикул обов'язковий.");
+            .Cascade(CascadeMode.Stop)
+            .NotEmpty().WithMessage("Артикул обов'язковий.")
+            .MaximumLength(32).WithMessage("Артикул — до 32 символів.");   // як HasMaxLength(32) у БД
 
         RuleFor(x => x.Name)
             .Must(name => !string.IsNullOrWhiteSpace(name) && name.Length <= 200)

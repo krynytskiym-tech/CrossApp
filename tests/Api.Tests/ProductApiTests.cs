@@ -5,12 +5,12 @@ using Api.Contracts;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Xunit;
-using Microsoft.AspNetCore.Hosting; 
+using Microsoft.AspNetCore.Hosting;
 
 namespace Api.Tests;
 
-// Додаткове завдання 4: інтеграційні тести через WebApplicationFactory (сховище в пам'яті, без мережі й диска).
-public class ProductApiTests(WebApplicationFactory<Program> factory) : IClassFixture<WebApplicationFactory<Program>>
+// Інтеграційні тести через WebApplicationFactory. З лаби 11 — справжня SQLite у тимчасовому файлі (ApiFactory).
+public class ProductApiTests(ApiFactory factory) : IClassFixture<ApiFactory>
 {
     private readonly HttpClient _client = factory.CreateClient();
 

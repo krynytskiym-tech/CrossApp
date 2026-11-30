@@ -30,6 +30,7 @@ CrossApp/
     │   ├── Domain/      # модель з поведінкою: Product, ProductStatus, Warehouse, Movement, MovementKind, ProductImportExtensions
     │   └── Import/      # ProductCsvImporter, ProductJsonImporter, MixedCsvImporter
     ├── Api/             # Minimal API (лаба 10): Contracts, Endpoints, Validation, Api.http
+    ├── Infrastructure/  # EF Core + SQLite (лаба 11): AppDbContext, ProductRow 1:N BatchRow, EfCatalogStore, Migrations/
     └── Cli/             # консольний застосунок
         ├── Cli.csproj   # ProjectReference на Core
         ├── Program.cs   # composition root: єдине місце з конкретними сховищами; маршрутизація режимів
@@ -494,3 +495,71 @@ dotnet test
 2. **FluentValidation** через `AddEndpointFilter<ValidationFilter<SaveProductRequest>>()`: правила в `SaveProductRequestValidator`, обробник їх не перевіряє.
 3. **`DomainException` -> 409 Conflict** окремим `IExceptionHandler` (`ApiExceptionHandler`), приклад: дубль артикула.
 4. **Інтеграційні тести** `tests/Api.Tests` на `WebApplicationFactory<Program>`: POST -> 201, GET за Location -> 200, 400, 404, 409, пагінація, OpenAPI лише в Development.
+
+## EF Core + SQLite (лабораторна 11)
+
+Api зберігає дані в SQLite: один файл `src/Api/data/app.db`, сервер БД не потрібен (рушій приходить пакетом
+`Microsoft.EntityFrameworkCore.Sqlite`). Маршрути, DTO і JSON тижня 10 не змінилися: змінилася лише реєстрація сховища в DI.
+
+### Напрямок залежностей
+`Core` (домен, `ICatalogStore`, без EF) ← `Infrastructure` (EF Core: `AppDbContext`, `EfCatalogStore`, `Migrations/`) ← `Api` (реєстрація в `Program.cs`).
+`Cli` → `Core` як і раніше (in-memory / JSON-сховища лишилися в Core для консолі).
+
+### Схема
+| Таблиця | Поля | Ключі й обмеження |
+| ------- | ---- | ----------------- |
+| `Products` | `Id` TEXT(32), `Sku` TEXT(32), `Name` TEXT(200), `Unit` TEXT(20), `Quantity` INTEGER | PK `Id`; `Sku`, `Name`, `Unit` NOT NULL; унікальний індекс `IX_Products_Sku` |
+| `Batches` | `Id` INTEGER (автоінкремент), `ProductId` TEXT(32), `Amount` INTEGER, `ReceivedAt` TEXT | PK `Id`; FK `ProductId` → `Products.Id` ON DELETE CASCADE |
+| `__EFMigrationsHistory` | `MigrationId`, `ProductVersion` | які міграції вже застосовано |
+
+Зв'язок 1:N: один `ProductRow` — багато `BatchRow` (журнал надходжень). `Quantity` у `Products` — поточний залишок,
+`Batches` — незмінний аудит. Новий товар із ненульовою кількістю отримує першу партію (початкове надходження);
+`PUT` змінює товар, але партій не створює. Доменний `Product` не змінено і навігації до партій не має:
+`ProductRow` ↔ `Product` перетворюються в `EfCatalogStore` лише через `Product.Create`.
+
+### Конфігурація
+| Ключ | Значення за замовчуванням | Змінна середовища |
+| ---- | ------------------------- | ----------------- |
+| `ConnectionStrings:AppDb` | `Data Source=data/app.db` | `ConnectionStrings__AppDb` |
+
+Відносний шлях перетворюється на абсолютний від `ContentRootPath` Api (`Path.Combine` + `Path.GetFullPath`),
+каталог створюється автоматично, зовнішні ключі вмикаються (`Foreign Keys=True`). Тому `dotnet run` і `dotnet ef`
+працюють з тим самим файлом незалежно від поточного каталогу.
+
+### Міграції
+```bash
+bash lab11_setup.sh            # dotnet-ef 10.x, Infrastructure у solution, InitialCreate, database update, тести
+dotnet tool install --global dotnet-ef --version "10.*"    # один раз на машину (або tool update)
+dotnet ef migrations add InitialCreate --project src/Infrastructure --startup-project src/Api
+dotnet ef database update      --project src/Infrastructure --startup-project src/Api
+dotnet ef migrations list      --project src/Infrastructure --startup-project src/Api
+dotnet ef migrations script    --project src/Infrastructure --startup-project src/Api   # SQL для перегляду
+```
+Нова зміна моделі: `dotnet ef migrations add <Назва> ...`, потім `database update`. Файли `src/Infrastructure/Migrations/`
+комітяться; `*.db`, `*.db-shm`, `*.db-wal` — у `.gitignore`. У Development Api сам застосовує міграції під час старту
+(`Database.Migrate()`); у Production — лише командою `dotnet ef database update`.
+
+### Як скинути БД
+```bash
+dotnet ef database drop --force --project src/Infrastructure --startup-project src/Api   # або: rm src/Api/data/app.db
+dotnet ef database update --project src/Infrastructure --startup-project src/Api        # схема відтворюється з міграцій
+```
+
+### Перевірка
+```bash
+sqlite3 src/Api/data/app.db ".tables"                    # Batches  Products  __EFMigrationsHistory
+sqlite3 src/Api/data/app.db ".schema Batches"            # FOREIGN KEY ... ON DELETE CASCADE
+sqlite3 -header -column src/Api/data/app.db "SELECT p.Sku, p.Quantity, b.Amount, b.ReceivedAt FROM Products p LEFT JOIN Batches b ON b.ProductId = p.Id;"
+dotnet run --project src/Api --urls http://localhost:5080
+curl -s -X POST http://localhost:5080/api/products -H "Content-Type: application/json" \
+  -d '{"sku":"A-100","name":"Цемент М400","unit":"мішок","quantity":40}'
+# Ctrl+C, знову dotnet run ... -> GET /api/products повертає той самий запис
+```
+Повторний артикул: перевірка в маршруті дає 409; якщо два запити прийдуть одночасно, унікальний індекс БД кине
+`DbUpdateException`, а `EfCatalogStore` перетворить її на `DomainException` → теж 409, не 500.
+
+### Тести
+`tests/Api.Tests`: інтеграційні тести працюють з окремим тимчасовим файлом SQLite (`ApiFactory`, ключ
+`ConnectionStrings:AppDb`), не чіпаючи `data/app.db`; `PersistenceTests` — запис переживає перезапуск застосунку;
+`EfCatalogStoreTests` — мапінг через `Product.Create`, перша партія, каскадне видалення, дубль артикула → `DomainException`
+(SQLite `:memory:` + `EnsureCreated`, бо БД тимчасова); `SqliteConnectionStringsTests` — побудова шляху.

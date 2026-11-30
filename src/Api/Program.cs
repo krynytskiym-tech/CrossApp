@@ -15,7 +15,6 @@ builder.Services.AddProblemDetails();                    // формат пом�
 builder.Services.AddExceptionHandler<ApiExceptionHandler>();
 builder.Services.AddSingleton<IValidator<SaveProductRequest>, SaveProductRequestValidator>();
 
-// Сховище: Singleton, потокобезпечне (lock усередині). Режим береться з конфігурації.
 if (string.Equals(builder.Configuration["Storage:Mode"], "File", StringComparison.OrdinalIgnoreCase))
 {
     var storage = builder.Configuration.GetSection("Storage").Get<StorageOptions>() ?? new StorageOptions();
@@ -42,6 +41,4 @@ app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapProducts();
 
 app.Run();
-
-// Потрібно для WebApplicationFactory<Program> в інтеграційних тестах.
 public partial class Program { }

@@ -1,0 +1,196 @@
+@page "/products"
+@rendermode InteractiveServer
+@implements IDisposable
+@using Microsoft.Extensions.Configuration
+@using Web.Contracts
+@using Web.Services
+@inject ProductsApiClient Api
+@inject IConfiguration Config
+
+<PageTitle>Товари</PageTitle>
+
+<div class="d-flex align-items-center justify-content-between mb-3">
+    <h1 class="h3 mb-0">Товари на складі</h1>
+    <a class="btn btn-primary" href="products/new">Додати</a>
+</div>
+
+@* Пошук виконує Api (query-параметр search), а не фільтр у браузері *@
+<div class="input-group mb-3" style="max-width: 34rem">
+    <input class="form-control" placeholder="Пошук за артикулом або назвою"
+           @bind="searchText" @bind:event="oninput" @onkeydown="OnSearchKeyDown" />
+    <button class="btn btn-outline-secondary" @onclick="SearchAsync">Знайти</button>
+    @if (!string.IsNullOrEmpty(appliedSearch))
+    {
+        <button class="btn btn-outline-secondary" @onclick="ClearSearchAsync">Скинути</button>
+    }
+</div>
+
+@if (notice is not null)
+{
+    <div class="alert @(noticeIsError ? "alert-danger" : "alert-success")">@notice</div>
+}
+
+@if (error is not null)
+{
+    <div class="alert alert-danger d-flex align-items-center gap-2">
+        <span>@error</span>
+        <button class="btn btn-sm btn-outline-danger" @onclick="LoadAsync">Спробувати ще раз</button>
+    </div>
+}
+else if (result is null)
+{
+    <p><em>Завантаження…</em></p>
+}
+else if (result.Total == 0)
+{
+    <p>@(string.IsNullOrEmpty(appliedSearch) ? "Записів ще немає." : $"За запитом «{appliedSearch}» нічого не знайдено.")</p>
+}
+else
+{
+    <table class="table table-hover align-middle">
+        <thead>
+            <tr><th>Артикул</th><th>Назва</th><th class="text-end">К-сть</th><th>Од.</th><th></th></tr>
+        </thead>
+        <tbody>
+            @foreach (var item in result.Items)
+            {
+                <tr class="@(item.Quantity < lowStockThreshold ? "table-warning" : null)">
+                    <td>@item.Sku</td>
+                    <td>@item.Name</td>
+                    <td class="text-end">@item.Quantity</td>
+                    <td>@item.Unit</td>
+                    <td class="text-end text-nowrap">
+                        @if (confirmDeleteId == item.Id)
+                        {
+                            <span class="me-2">Видалити @item.Sku?</span>
+                            <button class="btn btn-sm btn-danger" disabled="@busy" @onclick="() => DeleteAsync(item)">Так</button>
+                            <button class="btn btn-sm btn-secondary" disabled="@busy" @onclick="CancelDelete">Ні</button>
+                        }
+                        else
+                        {
+                            <a class="btn btn-sm btn-outline-primary" href="@($"products/{item.Id}")">Редагувати</a>
+                            <button class="btn btn-sm btn-outline-danger ms-1" @onclick="() => AskDelete(item)">Видалити</button>
+                        }
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+
+    <div class="d-flex align-items-center gap-2">
+        <button class="btn btn-sm btn-outline-secondary" disabled="@(page <= 1)" @onclick="() => GoToAsync(page - 1)">← Попередня</button>
+        <span>Сторінка @result.Page з @result.PageCount · усього записів: @result.Total</span>
+        <button class="btn btn-sm btn-outline-secondary" disabled="@(page >= result.PageCount)" @onclick="() => GoToAsync(page + 1)">Наступна →</button>
+    </div>
+    <p class="text-muted small mt-2">Жовтим підсвічено товари із залишком менше @lowStockThreshold.</p>
+}
+
+@code {
+    private const int PageSize = 10;
+
+    private PagedResultModel<ProductModel>? result;
+    private string? error;
+    private string? notice;
+    private bool noticeIsError;
+    private string? searchText;
+    private string? appliedSearch;
+    private string? confirmDeleteId;
+    private bool busy;
+    private int page = 1;
+    private int lowStockThreshold;
+
+    // Додаткове 4: новий запит скасовує попередній, вихід зі сторінки — поточний.
+    private CancellationTokenSource? cts;
+
+    // Один раз при створенні компонента: поріг з конфігурації і перше завантаження.
+    protected override async Task OnInitializedAsync()
+    {
+        lowStockThreshold = Config.GetValue("Web:LowStockThreshold", 10);
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        cts?.Cancel();
+        cts?.Dispose();
+        cts = new CancellationTokenSource();
+        var token = cts.Token;
+
+        error = null;
+        try
+        {
+            result = await Api.ListAsync(page, PageSize, appliedSearch, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // новіший запит або вихід зі сторінки — результат уже не потрібен
+        }
+        catch (HttpRequestException ex)
+        {
+            result = null;
+            error = ex.StatusCode is null ? ProductsApiClient.Unavailable : $"Сервер повернув {(int)ex.StatusCode}.";
+        }
+        catch (TaskCanceledException)   // тайм-аут HttpClient
+        {
+            result = null;
+            error = ProductsApiClient.Unavailable;
+        }
+    }
+
+    private async Task SearchAsync()
+    {
+        appliedSearch = string.IsNullOrWhiteSpace(searchText) ? null : searchText.Trim();
+        page = 1;
+        notice = null;
+        await LoadAsync();
+    }
+
+    private async Task OnSearchKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+            await SearchAsync();
+    }
+
+    private async Task ClearSearchAsync()
+    {
+        searchText = null;
+        await SearchAsync();
+    }
+
+    private async Task GoToAsync(int target)
+    {
+        page = Math.Max(1, target);
+        notice = null;
+        await LoadAsync();
+    }
+
+    private void AskDelete(ProductModel item)
+    {
+        notice = null;
+        confirmDeleteId = item.Id;
+    }
+
+    private void CancelDelete() => confirmDeleteId = null;
+
+    // Додаткове 1: видалення з підтвердженням; список оновлюється запитом до Api, без перезавантаження сторінки.
+    private async Task DeleteAsync(ProductModel item)
+    {
+        busy = true;
+        var outcome = await Api.DeleteAsync(item.Id);
+        busy = false;
+        confirmDeleteId = null;
+
+        noticeIsError = !outcome.Ok;
+        notice = outcome.Ok ? $"Товар {item.Sku} видалено." : outcome.Message;
+
+        if (outcome.Ok && result is { Items.Count: 1 } && page > 1)
+            page--;   // видалили останній запис сторінки — показуємо попередню
+        await LoadAsync();
+    }
+
+    public void Dispose()
+    {
+        cts?.Cancel();
+        cts?.Dispose();
+    }
+}

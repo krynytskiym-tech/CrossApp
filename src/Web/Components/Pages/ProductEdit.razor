@@ -1,0 +1,175 @@
+@page "/products/new"
+@page "/products/{Id}"
+@rendermode InteractiveServer
+@implements IDisposable
+@using Web.Contracts
+@using Web.Services
+@inject ProductsApiClient Api
+@inject NavigationManager Nav
+
+<PageTitle>@(IsNew ? "Новий товар" : "Редагування товару")</PageTitle>
+
+<h1 class="h3 mb-3">@(IsNew ? "Новий товар" : $"Редагування товару {model?.Sku}")</h1>
+
+@if (loadError is not null)
+{
+    <div class="alert alert-danger">@loadError</div>
+    <a href="products">← До списку</a>
+}
+else if (model is null)
+{
+    <p><em>Завантаження…</em></p>
+}
+else
+{
+    <EditForm Model="model" OnValidSubmit="SaveAsync" style="max-width: 34rem">
+        @* Клієнтська перевірка — лише зручність; вимкніть, щоб побачити перевірку сервера (400) *@
+        @if (clientValidation)
+        {
+            <DataAnnotationsValidator />
+        }
+
+        @if (saved is { Ok: false })
+        {
+            <div class="alert alert-danger">
+                <div>@saved.Message</div>
+                @if (saved.Errors is { Count: > 0 })
+                {
+                    <ul class="mb-0">
+                        @foreach (var field in saved.Errors)
+                        {
+                            foreach (var message in field.Value)
+                            {
+                                <li>@field.Key: @message</li>
+                            }
+                        }
+                    </ul>
+                }
+            </div>
+        }
+
+        <div class="mb-3">
+            <label class="form-label" for="sku">Артикул</label>
+            <InputText id="sku" class="form-control" @bind-Value="model.Sku" />
+            <ValidationMessage For="() => model.Sku" />
+            @foreach (var message in ServerErrors(nameof(ProductModel.Sku)))
+            {
+                <div class="text-danger small">@message</div>
+            }
+        </div>
+
+        <div class="mb-3">
+            <label class="form-label" for="name">Назва</label>
+            <InputText id="name" class="form-control" @bind-Value="model.Name" />
+            <ValidationMessage For="() => model.Name" />
+            @foreach (var message in ServerErrors(nameof(ProductModel.Name)))
+            {
+                <div class="text-danger small">@message</div>
+            }
+        </div>
+
+        <div class="mb-3">
+            <label class="form-label" for="unit">Одиниця виміру</label>
+            <InputText id="unit" class="form-control" @bind-Value="model.Unit" />
+            <ValidationMessage For="() => model.Unit" />
+            @foreach (var message in ServerErrors(nameof(ProductModel.Unit)))
+            {
+                <div class="text-danger small">@message</div>
+            }
+        </div>
+
+        <div class="mb-3">
+            <label class="form-label" for="quantity">Кількість</label>
+            <InputNumber id="quantity" class="form-control" @bind-Value="model.Quantity" />
+            <ValidationMessage For="() => model.Quantity" />
+            @foreach (var message in ServerErrors(nameof(ProductModel.Quantity)))
+            {
+                <div class="text-danger small">@message</div>
+            }
+        </div>
+
+        <div class="form-check mb-3">
+            <input class="form-check-input" type="checkbox" id="client-validation" @bind="clientValidation" />
+            <label class="form-check-label" for="client-validation">Перевіряти на клієнті (DataAnnotations)</label>
+        </div>
+
+        <button type="submit" class="btn btn-primary" disabled="@saving">
+            @(saving ? "Збереження…" : IsNew ? "Створити" : "Зберегти")
+        </button>
+        <a class="btn btn-link" href="products">Скасувати</a>
+    </EditForm>
+}
+
+@code {
+    // Порожній Id (/products/new) — створення (POST), заповнений (/products/{id}) — редагування (PUT).
+    [Parameter] public string? Id { get; set; }
+
+    private bool IsNew => string.IsNullOrEmpty(Id);
+
+    private ProductModel? model;
+    private string? loadError;
+    private ApiResult? saved;
+    private bool saving;
+    private bool clientValidation = true;
+    private CancellationTokenSource? cts;
+
+    // OnParametersSetAsync, а не OnInitializedAsync: спрацьовує і тоді, коли змінюється лише Id
+    // (перехід /products/a -> /products/b перевикористовує той самий екземпляр компонента).
+    protected override async Task OnParametersSetAsync()
+    {
+        cts?.Cancel();
+        cts?.Dispose();
+        cts = new CancellationTokenSource();
+        var token = cts.Token;
+
+        loadError = null;
+        saved = null;
+
+        if (IsNew)
+        {
+            model = new ProductModel();
+            return;
+        }
+
+        model = null;
+        try
+        {
+            model = await Api.FindAsync(Id!, token);
+            if (model is null)
+                loadError = $"Товар з id «{Id}» не знайдено (404). Можливо, його вже видалили.";
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // перейшли на інший запис або закрили сторінку
+        }
+        catch (HttpRequestException ex)
+        {
+            loadError = ex.StatusCode is null ? ProductsApiClient.Unavailable : $"Сервер повернув {(int)ex.StatusCode}.";
+        }
+        catch (TaskCanceledException)   // тайм-аут HttpClient
+        {
+            loadError = ProductsApiClient.Unavailable;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (model is null) return;
+
+        saving = true;
+        saved = null;
+        saved = IsNew ? await Api.CreateAsync(model) : await Api.UpdateAsync(model);
+        saving = false;
+
+        if (saved.Ok)
+            Nav.NavigateTo("products");
+    }
+
+    private IReadOnlyList<string> ServerErrors(string field) => saved?.ErrorsFor(field) ?? [];
+
+    public void Dispose()
+    {
+        cts?.Cancel();
+        cts?.Dispose();
+    }
+}

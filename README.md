@@ -31,6 +31,7 @@ CrossApp/
     │   └── Import/      # ProductCsvImporter, ProductJsonImporter, MixedCsvImporter
     ├── Api/             # Minimal API (лаба 10): Contracts, Endpoints, Validation, Api.http
     ├── Infrastructure/  # EF Core + SQLite (лаба 11): AppDbContext, ProductRow 1:N BatchRow, EfCatalogStore, Migrations/
+    ├── Web/             # Blazor Web App, Interactive Server (лаба 12): Contracts/, Services/ProductsApiClient, Components/Pages/
     └── Cli/             # консольний застосунок
         ├── Cli.csproj   # ProjectReference на Core
         ├── Program.cs   # composition root: єдине місце з конкретними сховищами; маршрутизація режимів
@@ -563,3 +564,68 @@ curl -s -X POST http://localhost:5080/api/products -H "Content-Type: application
 `ConnectionStrings:AppDb`), не чіпаючи `data/app.db`; `PersistenceTests` — запис переживає перезапуск застосунку;
 `EfCatalogStoreTests` — мапінг через `Product.Create`, перша партія, каскадне видалення, дубль артикула → `DomainException`
 (SQLite `:memory:` + `EnsureCreated`, бо БД тимчасова); `SqliteConnectionStringsTests` — побудова шляху.
+
+## Blazor-клієнт Web (лабораторна 12)
+
+`src/Web` — другий клієнт того самого Api (поруч із Cli). Web **не посилається на Infrastructure і не має рядка підключення**:
+він знає лише базову адресу Api, маршрути `/api/products` і структуру JSON. Сервер (Api + Core) — єдине джерело даних і бізнес-правил.
+
+### Режим і де виконується код
+Шаблон `dotnet new blazor --interactivity Server --all-interactive` — **Blazor Web App, Interactive Server**.
+C#-код компонентів (`Products.razor`, `ProductEdit.razor`, `ProductsApiClient`) виконується **на сервері Web** (порт 5090).
+Браузер отримує лише HTML і оновлення інтерфейсу через з'єднання SignalR (`/_blazor`), а події (кліки, введення) йдуть назад тим самим каналом.
+HTTP-запити до Api робить **сервер Web** (server-to-server), тому браузерний CORS на них не діє.
+
+### Запуск (два процеси)
+```bash
+dotnet run --project src/Api --urls http://localhost:5080     # термінал 1: Api + SQLite
+dotnet run --project src/Web --urls http://localhost:5090     # термінал 2: Web
+# браузер: http://localhost:5090/products ; Scalar Api: http://localhost:5080/scalar/v1
+curl -s http://localhost:5080/api/products                    # перевірка контракту перед UI
+```
+Спочатку Api, потім Web. Без Api сторінка покаже «Api недоступний. Перевірте, чи запущено src/Api.»
+
+### Конфігурація
+| Проєкт | Ключ | Значення | Змінна середовища |
+| ------ | ---- | -------- | ----------------- |
+| Web | `Api:BaseUrl` | `http://localhost:5080` | `Api__BaseUrl` |
+| Web | `Web:LowStockThreshold` | `10` (підсвітка залишку) | `Web__LowStockThreshold` |
+| Api | `Cors:WebOrigin` | `http://localhost:5090` | `Cors__WebOrigin` |
+
+У `.razor` і `.cs` файлах Web немає жодної адреси: `ProductsApiClient` реєструється через
+`AddHttpClient<ProductsApiClient>(c => c.BaseAddress = new Uri(Api:BaseUrl))` у `src/Web/Program.cs`.
+
+### CORS
+Api має політику `web` (`AddCors` + `UseCors("web")` до `MapProducts()`), яка дозволяє лише origin з `Cors:WebOrigin`.
+У режимі Interactive Server вона не потрібна: запит до Api робить сервер Web, а не браузер. Вона потрібна, коли той самий Api
+викликає код **у браузері** з іншим origin (Blazor WebAssembly, JS): без заголовка `Access-Control-Allow-Origin` браузер
+не віддасть відповідь скрипту («blocked by CORS policy»), а для POST/PUT з JSON навіть не надішле запит після невдалого preflight (OPTIONS).
+Scalar працює без CORS, бо його сторінку віддає сам Api — це той самий origin. CORS не є захистом Api: curl і сервери його ігнорують.
+
+### Сторінки
+| Сторінка | Маршрут UI | Виклик Api | Коди відповіді |
+| -------- | ---------- | ---------- | -------------- |
+| Список (таблиця, пошук, сторінки, підсвітка залишку < 10) | `/products` | `GET /api/products?page=&pageSize=10&search=` | 200 |
+| Видалення з підтвердженням (у списку) | `/products` | `DELETE /api/products/{id}` | 204, 404 |
+| Створення | `/products/new` | `POST /api/products` | 201, 400, 409 |
+| Редагування: завантаження | `/products/{id}` | `GET /api/products/{id}` | 200, 404 |
+| Редагування: збереження | `/products/{id}` | `PUT /api/products/{id}` | 200, 400, 404, 409 |
+
+Обробка збоїв: недоступний Api → «Api недоступний…» з кнопкою «Спробувати ще раз»; неіснуючий id → «не знайдено (404)»;
+400 → загальне «Дані не пройшли перевірку.» + повідомлення біля кожного поля зі словника `errors`; 409 → текст доменного правила.
+DataAnnotations у `ProductModel` — лише зручність: їх можна вимкнути прапорцем на формі, і тоді перевіряє сервер (400).
+
+Скріншот списку: у папці фото/відео на Google Drive.
+
+### Додаткові завдання лабораторної 12
+1. **Видалення з підтвердженням** («Видалити?» Так/Ні в рядку) і оновлення списку запитом до Api без перезавантаження сторінки.
+2. **Пошук і сторінки на боці Api** (`search`, `page`, `pageSize`), а не фільтрація в UI.
+3. **Спільний `src/Contracts` для Api і Web — розглянуто, не впроваджено.** Плюси: одне визначення DTO, компілятор ловить розбіжності.
+   Мінуси: Web і Api зв'язуються збіркою (кожна зміна DTO — перезбірка обох і одночасне розгортання), у Web потрапляють типи сервера,
+   клієнт перестає бути «будь-яким HTTP-клієнтом». Для курсу залишено незалежні моделі: контракт — це JSON, а не спільна dll.
+4. **Скасування запитів** через `CancellationTokenSource`: новий пошук/сторінка скасовує попередній запит, вихід зі сторінки — поточний (`IDisposable`).
+
+### Тести
+`tests/Web.Tests` — `ProductsApiClient` із заглушкою `HttpMessageHandler`: розбір 200 (сторінка списку, пошук у query), 201, 400 (`errors` по полях),
+404, 409 (`detail`), 500, недоступний Api. `tests/Api.Tests/CorsTests` — заголовок `Access-Control-Allow-Origin` для origin Web,
+його відсутність для чужого origin, preflight `OPTIONS` для POST.

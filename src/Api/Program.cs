@@ -29,6 +29,15 @@ builder.Services.AddDbContext<AppDbContext>((sp, options) =>
 // AddDbContext реєструє AppDbContext як Scoped; сховище, що його використовує, теж Scoped.
 builder.Services.AddScoped<ICatalogStore, EfCatalogStore>();
 
+// Лаба 12: CORS для браузерного клієнта з іншим origin (Blazor WebAssembly, JS-фронтенд).
+// Web в режимі Interactive Server робить запити з сервера (server-to-server) — CORS на них не діє;
+// політика потрібна, щоб те саме Api можна було викликати з браузера з origin Web.
+var webOrigin = builder.Configuration["Cors:WebOrigin"] ?? "http://localhost:5090";
+builder.Services.AddCors(options => options.AddPolicy("web", policy => policy
+    .WithOrigins(webOrigin)
+    .AllowAnyHeader()
+    .AllowAnyMethod()));
+
 var app = builder.Build();
 
 // У Development схема доводиться до останньої міграції під час старту.
@@ -41,6 +50,7 @@ if (app.Environment.IsDevelopment())
 
 app.UseExceptionHandler();
 app.UseStatusCodePages();
+app.UseCors("web");             // обов'язково до MapProducts()
 
 if (app.Environment.IsDevelopment())
 {

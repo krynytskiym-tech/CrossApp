@@ -7,13 +7,12 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Infrastructure;
 
-// Реалізація незміненого ICatalogStore (тиждень 5) поверх SQLite.
-// Синхронні виклики БД — свідоме спрощення для сумісності з контрактом тижня 5.
+
 public sealed class EfCatalogStore(AppDbContext db) : ICatalogStore
 {
     private const int SqliteConstraint = 19;   // SQLITE_CONSTRAINT: UNIQUE, NOT NULL, FOREIGN KEY
 
-    // Row -> Product лише через фабрику: інваріанти домену перевіряються і для даних з БД.
+
     private static Product ToDomain(ProductRow row) =>
         Product.Create(row.Id, row.Sku, row.Name, row.Unit, row.Quantity);
 
